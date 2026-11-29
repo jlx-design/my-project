@@ -722,6 +722,20 @@ try:
             page.go_back(); page.wait_for_selector('.orb-card')   # back button still works
         check('Moving between screens never triggers a hash navigation (keeps the iPhone microphone permission)', t_no_hash_navigation)
 
+        def t_voice_check():
+            page.evaluate("JLN.Store.put('settings', { id: 'companionEngine', value: 'mic' }); localStorage.setItem('fakeSR', '[]')"); page.goto(URL + '#control'); page.reload(); page.wait_for_selector('#vcrun')
+            assert waitjs(page, "JLN.S.companionEngine !== 'mic'", 3), 'a phone stuck on the microphone fallback goes back to iPhone speech recognition'
+            page.evaluate("window.__spoken = []"); page.click('#vcrun')
+            expect(page.locator('#vcout')).to_contain_text('spoken in', timeout=5000)
+            expect(page.locator('#vcout')).to_contain_text('iPhone speech recognition')
+            assert page.evaluate("window.__spoken.some(u => /Voice check/.test(u.text))")
+            # a phone voice that never reports the end must not freeze the conversation on "Speaking"
+            page.evaluate("window.__ttsDelay = 999999"); t = time.time(); page.evaluate("JLN.Speaker ? 1 : 1")
+            page.evaluate("window.__done = false; JLN.Speaker.speak(\"Short.\", { device: true }).then(() => window.__done = true)")
+            assert waitjs(page, "window.__done", 8), 'stuck phone voice gives up and carries on'
+            page.evaluate("window.__ttsDelay = 40")
+        check('Voice check: shows how it speaks and listens; undoes the stuck microphone fallback; a silent phone voice never freezes the conversation', t_voice_check)
+
         def t_errors():
             bad = [e for e in errors if 'gw.test' not in e and 'Failed to load resource' not in e]
             assert not bad, 'console errors: ' + ' | '.join(bad[:5])

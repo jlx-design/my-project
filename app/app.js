@@ -2,7 +2,7 @@
    Sections: utils · store · activity log · settings · AI providers · orchestrator · views · router */
 (() => {
 'use strict';
-const VERSION = '1.5.3';
+const VERSION = '1.5.4';
 
 /* ---------- utils ---------- */
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -935,6 +935,18 @@ const baseName = (v) => v.name.replace(/\s*\((enhanced|premium)\)/i, '').trim();
 const hasNatural = () => englishVoices().some((v) => qRank(v) > 0);
 const langLabel = (l) => { try { return new Intl.DisplayNames([navigator.language || 'en'], { type: 'language' }).of(l.replace('_', '-')); } catch { return l; } };
 const synth = () => window.speechSynthesis || null;
+const SpeechDiag = { tries: 0, started: 0, ended: 0, errors: [], silent: 0 };
+// Speak one utterance on the phone's own voice. iPhone's speech engine sometimes sticks in a paused state or never reports the end:
+// resume it first, and stop waiting after a generous time so the conversation can't freeze on "Speaking".
+function deviceSay(sy, u, done) {
+  let fired = false, began = false; const fin = () => { if (fired) return; fired = true; clearTimeout(guard); done(); };
+  const prevStart = u.onstart; u.onstart = (e) => { began = true; SpeechDiag.started++; prevStart && prevStart(e); };
+  const prevEnd = u.onend; u.onend = (e) => { SpeechDiag.ended++; fin(); prevEnd && prevEnd(e); };
+  const prevErr = u.onerror; u.onerror = (e) => { SpeechDiag.errors.push((e && e.error) || 'error'); SpeechDiag.errors = SpeechDiag.errors.slice(-5); fin(); prevErr && prevErr(e); };
+  const guard = setTimeout(() => { if (!began) SpeechDiag.silent++; try { sy.cancel(); } catch {} fin(); }, 4000 + (u.text || '').length * 120 / (u.rate || 1));
+  SpeechDiag.tries++; try { if (sy.paused) sy.resume(); } catch {}
+  try { sy.speak(u); } catch (e) { SpeechDiag.errors.push('speak failed'); fin(); }
+}
 function allVoices() { const s = synth(); return s ? s.getVoices().filter((v) => !NOVELTY.test(v.name)) : []; }
 function englishVoices() { return allVoices().filter((v) => /^en([-_]|$)/i.test(v.lang)); }
 function waitVoices() {
@@ -995,8 +1007,8 @@ const Speaker = {
         if (v) { u.voice = v; u.lang = v.lang; } else u.lang = S.voiceLang || 'en-GB';
         u.rate = Number(S.voiceRate) || 1; u.pitch = Number(S.voicePitch) || 1;
         u.onboundary = (e) => document.dispatchEvent(new CustomEvent('jln:speech-word', { detail: { charIndex: e.charIndex } }));
-        u.onend = next; u.onerror = (e) => { if (e && e.error === 'not-allowed') toast('Tap the screen once, then the reply can be spoken.'); next(); };
-        s.speak(u);
+        u.onerror = (e) => { if (e && e.error === 'not-allowed') toast('Tap the screen once, then the reply can be spoken.'); };
+        deviceSay(s, u, next);
       };
       next();
     });
@@ -1097,9 +1109,9 @@ async function speakOne(chunk, my) {
     if (v) { u.voice = v; u.lang = v.lang; } else u.lang = S.voiceLang || 'en-GB';
     u.rate = Number(S.voiceRate) || 1; u.pitch = Number(S.voicePitch) || 1;
     u.onboundary = () => document.dispatchEvent(new CustomEvent('jln:speech-word', { detail: {} }));
-    let iv = null; const fin = () => { if (iv) clearInterval(iv); resolve(); };
-    u.onend = u.onerror = fin; iv = setInterval(() => { if (my !== Speaker.gen) fin(); }, 200);
-    try { sy.speak(u); } catch { fin(); }
+    let iv = null, ok = false; const fin = () => { if (ok) return; ok = true; if (iv) clearInterval(iv); resolve(); };
+    iv = setInterval(() => { if (my !== Speaker.gen) fin(); }, 200);
+    deviceSay(sy, u, fin);
   });
 }
 const SAMPLE = () => `Hello ${boss()}. This is how I'll sound when I read your briefing or answer you.`;
@@ -1521,11 +1533,11 @@ async function companionListen() {
   try { text = await Companion.engine.listen(); }
   catch (e) {
     cListening(false);
-    if (Companion.engine && Companion.engine.name === 'phone' && (e.code === 'service-not-allowed' || e.code === 'no-start' || e.code === 'not-allowed')) {
+    if (Companion.engine && Companion.engine.name === 'phone' && (e.code === 'service-not-allowed' || e.code === 'no-start')) {
       // the phone refused its own speech recognition here: switch to microphone + voice detection
       try { Companion.engine.close(); } catch {}
       const AC = window.AudioContext || window.webkitAudioContext;
-      if (AC && (asrReady() || Providers.gateway.available())) { try { const ac = new AC(); Companion.engine = await micEngine(ac); await setSetting('companionEngine', 'mic'); paintCompanion(); return companionListen(); } catch {} }
+      if (AC && (asrReady() || Providers.gateway.available())) { try { const ac = new AC(); Companion.engine = await micEngine(ac); Companion.micFallback = true; paintCompanion(); return companionListen(); } catch {} }
       return companionStop('Your iPhone doesn’t allow speech recognition here. Download free Voice-to-text (More → Control Centre) and tap the orb again.');
     }
     return companionStop(SR_ERRORS[e.code] || 'I couldn’t hear you. Tap the orb to try again.');
@@ -2276,6 +2288,7 @@ async function renderControl() {
       <label class="field"><span>What should I call you?</span><input class="input" id="ccall" value="${esc(S.callMe || '')}" placeholder="Boss"></label>
       <label class="field"><span>Writing DNA — how you like to write (tone, spelling, sign-off)</span><textarea class="textarea" id="cdna" style="min-height:80px" placeholder="e.g. Formal but warm. British spelling. Short paragraphs. Sign off: Kind regards, Joshua">${esc(S.writingDna || '')}</textarea></label>
       <button class="btn small primary" id="csavep">Save profile</button></div>
+    <div class="card" id="vcheck"><h3>Voice check</h3><p class="faint" style="margin:2px 0 10px">Can’t hear replies, or it mishears you? Turn the volume up, tap this, then send a screenshot of the result.</p><button class="btn small primary" id="vcrun">Run voice check</button><div id="vcout" style="margin-top:10px"></div></div>
     <div class="card"><h3>AI connection</h3><p class="faint">Your AI keys live on your own server, never in this app. This device only keeps its private access password. Leave the address empty when using the app from your own server.</p>
       <label class="field"><span>Gateway URL (leave empty to use this app\'s own server)</span><input class="input" id="cgw" placeholder="${esc(hostedWithApi() ? location.origin + "/api" : "https://your-gateway")}" value="${esc(S.gatewayUrl)}"></label>
       <label class="field"><span>Access token</span><input class="input" id="ctok" type="password" value="${esc(S.gatewayToken)}" autocomplete="off"></label>
@@ -2300,6 +2313,27 @@ async function renderControl() {
       <div class="row">${!persisted && navigator.storage && navigator.storage.persist ? '<button class="btn small" id="cpers">Protect storage</button>' : ''}<button class="btn small" id="cexp">Export everything</button><label class="btn small" style="cursor:pointer">Import backup<input type="file" id="cimp" accept=".json" hidden></label><button class="btn small danger" id="cwipe">Delete all data</button></div>
       <p class="faint">Cloud backup and sync across devices: Phase 6 (encrypted, Supabase Free).</p></div>
     <p class="faint">JLn Evolve v${VERSION} · <a href="#status">What works</a> · <a href="#activity">Activity log</a></p>`;
+  $('#vcrun').onclick = async () => {
+    const out = $('#vcout'); out.innerHTML = '<p class="faint">Speaking a test sentence…</p>';
+    const b0 = { ...SpeechDiag, errors: [...SpeechDiag.errors] }; const t0 = Date.now();
+    await Speaker.speak(`Voice check. Can you hear me, ${boss()}?`, { device: !naturalOn() ? true : undefined });
+    const ms = Date.now() - t0; let mic = 'unknown'; try { mic = (await navigator.permissions.query({ name: 'microphone' })).state; } catch {}
+    const sy = synth(); const v = chosenVoice(); const finished = SpeechDiag.ended > b0.ended; const began = finished || SpeechDiag.started > b0.started;
+    const rows = [
+      ['App version', VERSION],
+      ['Speaking with', naturalOn() ? `Human-like voice (${naturalName()[1] || naturalName()[0]})` : `iPhone voice: ${v ? v.name : 'default'} (${sy ? sy.getVoices().length : 0} voices on this phone)`],
+      ['Test sentence', naturalOn() ? `finished in ${(ms / 1000).toFixed(1)} s` : began ? (finished ? `spoken in ${(ms / 1000).toFixed(1)} s` : 'started but never finished') : 'the phone did not start speaking'],
+      ['Speech problems so far', `${SpeechDiag.silent} silent, errors: ${SpeechDiag.errors.join(', ') || 'none'}`],
+      ['Listening with', Companion.micFallback || S.companionEngine === 'mic' ? 'Microphone + on-phone voice-to-text (less accurate)' : canInstant() ? 'iPhone speech recognition' : asrReady() ? 'Microphone + on-phone voice-to-text' : 'nothing available'],
+      ['Microphone permission', mic],
+      ['Language', S.voiceLang || 'en-GB'],
+      ['Sound mode', (navigator.audioSession && navigator.audioSession.type) || 'standard'],
+      ['On-device AI', S.localReady ? `${localName(S.localModel)}, ${Local.status.phase || 'not started'}` : 'not installed'],
+      ['Last AI start-up', S.localStartup || 'not measured yet'],
+    ];
+    out.innerHTML = `<p style="margin:0 0 8px">${began || naturalOn() ? 'Did you hear “Voice check”? If not, check the volume buttons and that a Bluetooth device isn’t connected.' : 'Your iPhone refused to speak. Try: close the app fully, reopen it, tap the screen once, then run this again.'}</p>` + rows.map(([k, val]) => `<div class="row" style="justify-content:space-between;gap:12px;padding:6px 0;border-top:1px solid var(--line)"><span class="faint">${esc(k)}</span><span style="text-align:right">${esc(val)}</span></div>`).join('');
+    await log('owner', 'voice.check', rows.map((r) => r.join(': ')).join(' | ').slice(0, 900));
+  };
   $('#csavep').onclick = async () => { await setSetting('name', $('#cname').value.trim() || 'Joshua'); await setSetting('callMe', $('#ccall').value.trim()); Fast.sys = ''; await setSetting('writingDna', $('#cdna').value.trim()); await log('owner', 'profile.updated', ''); toast('Profile saved'); };
   $('#csavegw').onclick = async () => { const gwEl = $('#cgw') || { value: S.gatewayUrl || '' }; await setSetting('gatewayUrl', gwEl.value.trim()); await setSetting('gatewayToken', $('#ctok').value.trim()); await log('owner', 'ai.gateway_set', gwEl.value.trim() ? 'configured' : 'cleared'); renderStatus(); toast('Saved'); };
   $('#ctest').onclick = async () => { const out = $('#ctestout'); out.textContent = 'Testing…'; try { await setSetting('gatewayUrl', $('#cgw').value.trim()); await setSetting('gatewayToken', $('#ctok').value.trim()); const r = await Providers.gateway.chat({ system: 'Reply with the single word OK.', messages: [{ role: 'user', content: 'ping' }] }); out.textContent = 'Connected · ' + (r.model || 'cloud'); renderStatus(); } catch (e) { out.textContent = 'Failed: ' + (e.code || e.message || 'network'); } };
@@ -2400,6 +2434,7 @@ async function boot() {
   if (m) { await setSetting('gatewayToken', m[1]); syncManifest(); try { history.replaceState(null, '', location.pathname + '#home'); } catch { location.hash = 'home'; } await log('owner', 'device.connected', 'setup link'); setTimeout(() => toast('This device is connected to your AI'), 400); }
   if (!(await Store.all('activity')).length) await log('system', 'app.first_run', 'v' + VERSION);
   if (!S.fastChosen) { await setSetting('fastChosen', true); if (S.voiceEngine === 'natural') await setSetting('voiceEngine', 'device'); }
+  if (S.companionEngine === 'mic' && !S.micReset1) { setSetting('companionEngine', ''); setSetting('micReset1', true); }
   keepStorage(); syncManifest(); route(); detectClaude(); setTimeout(warmLocal, 300); setTimeout(() => answerQueued().catch(() => {}), 2000);
   if ('serviceWorker' in navigator && !inArtifact && location.protocol !== 'file:') {
     const hadController = !!navigator.serviceWorker.controller; let reloaded = false;
@@ -2407,6 +2442,6 @@ async function boot() {
     navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => { reg.update().catch(() => {}); document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); }); }).catch(() => {});
   }
 }
-window.JLN = { Store, S, sendMessage, routeAgent, parseActions, applyActions, localCommand, draftHash, VERSION };
+window.JLN = { Store, S, Speaker, sendMessage, routeAgent, parseActions, applyActions, localCommand, draftHash, VERSION };
 boot();
 })();
