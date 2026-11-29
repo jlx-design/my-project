@@ -131,6 +131,7 @@ try:
             assert 'Done, Boss. Added to your tasks' in run('remind me to call the bank tomorrow at 10am')
             assert run('what time is it').startswith('It’s')
             assert 'Sure thing, Chief' in run('call me Chief'); assert 'Chief' in run('take a note: test'); run('call me Boss')
+            assert 'Boss' in run('Hey Evolve, how are you?') and 'Boss' in run('good morning') and 'welcome' in run('thanks')
             assert run('What is the capital of Ghana?') is None, 'ordinary questions still go to the AI'
             page.goto(URL + '#chat'); page.wait_for_selector('#chat-c-in')
         check('Voice commands: calls the owner Boss; notes, email drafts, replies, follow-up questions, undo, honest about sending and the inbox', t_voice_cmds)

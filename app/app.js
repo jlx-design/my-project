@@ -2,7 +2,7 @@
    Sections: utils · store · activity log · settings · AI providers · orchestrator · views · router */
 (() => {
 'use strict';
-const VERSION = '1.5.2';
+const VERSION = '1.5.3';
 
 /* ---------- utils ---------- */
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -596,7 +596,7 @@ const cap1 = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 function normCmd(text) {
   let t = String(text).trim().replace(/\s+/g, ' ');
   for (let i = 0; i < 3; i++) t = t.replace(/^(?:hey|hi|ok|okay|yo)?,?\s*(?:evolve|jln(?: evolve)?)[,.!]?\s+/i, '').replace(/^(?:please|kindly|boss|so|um+|uh+|and)[,]?\s+/i, '').replace(/^(?:can|could|would|will) you(?: please)?\s+|^i (?:want|need|would like) you to\s+|^i(?:'d| would) like you to\s+|^help me(?: to)?\s+|^go ahead and\s+|^let'?s\s+/i, '');
-  return t.replace(/\s*(?:,?\s*please|,?\s*for me|,?\s*thanks?(?: you)?)[.!?]*$/i, '').replace(/[.!]+$/, '').trim();
+  return t.replace(/(?:,\s*|\s+)(?:please|for me|thanks?(?: you)?)[.!?]*$/i, '').replace(/[.!]+$/, '').trim();
 }
 function nameOf(s) { return s.replace(/'s$/i, '').replace(/^my\s+/i, '').trim().split(/\s+/).map((w) => /^(?:the|of|and|at|dot)$/i.test(w) ? w.toLowerCase() : cap1(w)).join(' '); }
 function spokenEmail(s) { const t = s.replace(/\s+at\s+/i, '@').replace(/\s+dot\s+/gi, '.').replace(/\s+/g, ''); return /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(t) ? t.toLowerCase() : ''; }
@@ -645,6 +645,11 @@ async function voiceCommand(text) {
     const l = Cmd.last; if (!l) return 'There’s nothing for me to undo.';
     await Store.del(l.store, l.id); Cmd.last = null; await log('owner', `${l.what}.undone`, l.id); return `Okay, ${boss()}. I’ve removed that ${l.what}.`;
   }
+  // everyday small talk answers instantly, even while the on-device AI is still starting
+  if (/^(?:hi|hello|hey|hiya|yo|good (?:morning|afternoon|evening|day))(?: there)?(?:,? (?:evolve|jln))?$/i.test(t)) return `${greeting()}, ${boss()}. What can I do for you?`;
+  if (/^(?:how are you(?: doing)?(?: today)?|how(?:'s| is) it going|how do you do|are you (?:there|awake|ready))\??$/i.test(t)) return `I’m here and ready, ${boss()}. What do you need?`;
+  if (/^(?:thank you|thanks|thank you so much|thanks a lot|nice one|great|perfect|well done)$/i.test(t)) return `You’re welcome, ${boss()}.`;
+  if (/^(?:what can you do|what can you do for me|help|what do you do)\??$/i.test(t)) return `Here’s what I can do straight away, ${boss()}: take notes, set reminders, add and tick off tasks, draft emails, letters and replies for your approval, read your notes and tasks back to you, and give you a briefing. For anything else, just ask and I’ll think it through.`;
   if ((m = t.match(/^(?:call me|address me as|refer to me as)\s+(.{2,30})$/i))) { const v = cap1(m[1].replace(/^["“]|["”]$/g, '').trim()); await setSetting('callMe', v); Fast.sys = ''; return `Sure thing, ${v}.`; }
   if (/^(?:what(?:'s| is) the time|what time is it|tell me the time)(?: now)?\??$/i.test(t)) return `It’s ${new Date().toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}, ${boss()}.`;
   if (/^(?:what(?:'s| is) (?:the |today'?s )?(?:date|day)(?: today)?|what day is (?:it|today)|what is today)\??$/i.test(t)) return `Today is ${new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}.`;
