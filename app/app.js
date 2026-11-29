@@ -2,7 +2,7 @@
    Sections: utils · store · activity log · settings · AI providers · orchestrator · views · router */
 (() => {
 'use strict';
-const VERSION = '1.5.1';
+const VERSION = '1.5.2';
 
 /* ---------- utils ---------- */
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -239,15 +239,18 @@ async function chooseLocalModel(size) {
 Local.listeners = new Set(); Local.status = { phase: 'idle', p: 0, started: 0 };
 function localProgress(r) {
   let p = Number(r && r.progress) || 0; const m = /\[(\d+)\/(\d+)\]/.exec((r && r.text) || ''); if (m) p = Math.max(p, Number(m[1]) / Number(m[2]));
-  Local.status.p = Math.min(1, p); Local.status.text = (r && r.text) || ''; Local.listeners.forEach((f) => { try { f(Local.status); } catch {} });
+  Local.status.p = Math.min(1, p); Local.status.text = (r && r.text) || '';
+  const k = Local.status.text.replace(/\[.*$/, '').replace(/[:\d.%,(].*$/, '').trim().slice(0, 40); const ph = Local.status.phases; if (k && ph && !ph.some((x) => x.k === k)) ph.push({ k, at: Date.now() }); Local.listeners.forEach((f) => { try { f(Local.status); } catch {} });
 }
+// A smaller working memory than the model's 4,096-token default: less for the phone to set up at every launch, and less memory used.
+const LOCAL_CTX = 2048;
 async function ensureEngine(onProgress) {
   if (Local.engine && Local.modelId === S.localModel) return Local.engine;
   if (onProgress) Local.listeners.add(onProgress);
   if (Local.loading) return Local.loading.finally(() => onProgress && Local.listeners.delete(onProgress));
-  Local.status = { phase: 'loading', p: 0, started: Date.now() };
-  Local.loading = (async () => { const lib = await llmLib(); return lib.CreateMLCEngine(S.localModel, { initProgressCallback: localProgress }); })()
-    .then((e) => { Local.engine = e; Local.modelId = S.localModel; Local.loading = null; Local.status = { phase: 'ready', p: 1 }; OrbHub.refresh(); return e; })
+  Local.status = { phase: 'loading', p: 0, started: Date.now(), phases: [] };
+  Local.loading = (async () => { const lib = await llmLib(); Local.status.phases.push({ k: 'Starting the AI engine', at: Date.now() }); return lib.CreateMLCEngine(S.localModel, { initProgressCallback: localProgress }, { context_window_size: LOCAL_CTX }); })()
+    .then((e) => { const st = Local.status; Local.engine = e; Local.modelId = S.localModel; Local.loading = null; Local.status = { phase: 'ready', p: 1 }; try { const end = Date.now(); const ph = st.phases || []; const steps = [{ k: 'Opening the AI library', at: st.started }, ...ph].map((x, i, a) => `${x.k} ${(((a[i + 1] ? a[i + 1].at : end) - x.at) / 1000).toFixed(1)} s`); setSetting('localStartup', `${((end - st.started) / 1000).toFixed(0)} s in total (${new Date().toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}): ${steps.join(' · ')}`); } catch {} OrbHub.refresh(); return e; })
     .catch((e) => { Local.loading = null; Local.status = { phase: 'failed', p: 0, error: String((e && e.message) || e).slice(0, 160) }; OrbHub.refresh(); throw e; })
     .finally(() => onProgress && Local.listeners.delete(onProgress));
   return Local.loading;
@@ -288,7 +291,7 @@ Providers.local.chat = async ({ system, messages, onDelta, signal, ctx }) => {
   if (signal && signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
   const voice = Talk.pendingSpoken && ctx && Companion.conv;
   // spoken: whole short conversation (same beginning every turn = faster), long answers trimmed; typed: last 6 messages
-  const hist = voice ? messages.slice(-12).map((m) => ({ role: m.role, content: String(m.content).slice(0, 400) })) : messages.slice(-6);
+  const hist = voice ? messages.slice(-12).map((m) => ({ role: m.role, content: String(m.content).slice(0, 400) })) : messages.slice(-6).map((m) => ({ role: m.role, content: String(m.content).slice(0, 1200) }));
   const stream = await engine.chat.completions.create({ messages: [{ role: 'system', content: ctx ? (voice ? voicePromptLocal(ctx) : systemPromptLocal(ctx)) : system.slice(0, 3000) }, ...hist], stream: true, temperature: 0.6, max_tokens: voice ? 120 : 700 });
   let text = '';
   for await (const chunk of stream) { if (signal && signal.aborted) { try { engine.interruptGenerate(); } catch {} throw Object.assign(new Error('aborted'), { name: 'AbortError' }); } const d = chunk.choices && chunk.choices[0] && chunk.choices[0].delta && chunk.choices[0].delta.content; if (d) { text += d; onDelta && onDelta(text); } }
@@ -323,7 +326,7 @@ function localCardHTML() {
   const ready = Providers.local.available();
   const tabNote = inIOSSafariTab() ? '<div class="notice" style="margin:0 0 10px">You’re in Safari. On iPhone, Safari and the Home Screen app keep separate copies, so download it inside the Home Screen app you use every day.</div>' : '';
   return `<div class="card" id="localai"><div class="row" style="flex-wrap:nowrap;align-items:flex-start"><span class="glyph g-brief">${icon('spark')}</span><div class="grow"><h3>On-device AI</h3>
-    ${tabNote}<p class="faint" style="margin:2px 0 10px">${ready ? `Installed: <strong>${/0\.5B/i.test(S.localModel) ? 'Lite' : 'Standard'}</strong> (${esc(S.localModel.split('-Instruct')[0].replace(/-/g, ' '))}). Free, private and works offline. Used automatically when you’re offline or cloud AI isn’t available.` : 'Free and private: a small AI that runs on your phone, even with no internet. One-time download over Wi-Fi.'}</p>
+    ${tabNote}<p class="faint" style="margin:2px 0 10px">${ready ? `Installed: <strong>${/0\.5B/i.test(S.localModel) ? 'Lite' : 'Standard'}</strong> (${esc(S.localModel.split('-Instruct')[0].replace(/-/g, ' '))}). Free, private and works offline. Used automatically when you’re offline or cloud AI isn’t available.${S.localStartup ? `<br><span style="font-size:var(--t-s)">Last start-up: ${esc(S.localStartup)}</span>` : ''}` : 'Free and private: a small AI that runs on your phone, even with no internet. One-time download over Wi-Fi.'}</p>
     <div id="lprog" style="display:none"><div style="height:8px;border-radius:4px;background:var(--sunken);overflow:hidden"><div id="lbar" style="height:100%;width:0;background:var(--accent);transition:width .3s"></div></div><p class="faint" id="ltext" style="margin:6px 0 0"></p></div>
     <div class="row" id="lbtns">${ready ? '<button class="btn" id="ltest">Test it</button><button class="btn ghost danger" id="lremove">Remove</button>' : '<button class="btn primary" id="lstd">Download Standard (about 0.9 GB)</button><button class="btn" id="llite">Lite (about 0.4 GB)</button>'}</div>
     <p class="faint" style="margin:10px 0 0">${ready ? 'Answers are simpler than cloud AI and take a few seconds to start.' : 'Keep the app open during the download. Standard gives better answers; Lite is faster on older phones.'}</p></div></div></div>`;
@@ -2392,7 +2395,7 @@ async function boot() {
   if (m) { await setSetting('gatewayToken', m[1]); syncManifest(); try { history.replaceState(null, '', location.pathname + '#home'); } catch { location.hash = 'home'; } await log('owner', 'device.connected', 'setup link'); setTimeout(() => toast('This device is connected to your AI'), 400); }
   if (!(await Store.all('activity')).length) await log('system', 'app.first_run', 'v' + VERSION);
   if (!S.fastChosen) { await setSetting('fastChosen', true); if (S.voiceEngine === 'natural') await setSetting('voiceEngine', 'device'); }
-  keepStorage(); syncManifest(); route(); detectClaude(); setTimeout(warmLocal, 1200); setTimeout(() => answerQueued().catch(() => {}), 2000);
+  keepStorage(); syncManifest(); route(); detectClaude(); setTimeout(warmLocal, 300); setTimeout(() => answerQueued().catch(() => {}), 2000);
   if ('serviceWorker' in navigator && !inArtifact && location.protocol !== 'file:') {
     const hadController = !!navigator.serviceWorker.controller; let reloaded = false;
     navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !reloaded) { reloaded = true; location.reload(); } });

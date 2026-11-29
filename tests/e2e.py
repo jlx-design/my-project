@@ -589,6 +589,7 @@ try:
             page.click('#c-orb')
             assert waitjs(page, "window.__spoken.some(u => /One moment/.test(u.text))", 6), 'tells me to wait instead of going silent'
             assert waitjs(page, "window.__spoken.some(u => /bank form/.test(u.text))", 15), 'answers aloud once ready'
+            st = page.evaluate('JLN.S.localStartup || ""'); assert 'in total' in st and 'Loading model from cache' in st, 'start-up stages timed: ' + st
             assert page.evaluate('window.__loads') == 1, 'the model is loaded once, not again for the question'
             box = page.locator('#c-orb').bounding_box(); vh = page.viewport_size['height']
             mid = box['y'] + box['height'] / 2; assert vh * 0.25 < mid < vh * 0.55, f'orb near the middle ({mid} of {vh})'
