@@ -2,7 +2,7 @@
    Sections: utils · store · activity log · settings · AI providers · orchestrator · views · router */
 (() => {
 'use strict';
-const VERSION = '1.7.0';
+const VERSION = '1.8.0';
 
 /* ---------- utils ---------- */
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -1284,6 +1284,17 @@ const ORB_STATES = {
   offline:   [[0.78,0.83,0.90],[0.62,0.70,0.82],[0.80,0.86,0.95], 0.45, 0.0, 0.0, 0.0, 0.12, 0.25, 'Offline'],
 };
 // how alive the orb is in each state (Siri-like motion, calmer when idle or offline)
+// what each state shows: infinity, voice waveform, inner swirl, speaking band, working ring, sparkles
+const ORB_LOOK = {
+  idle:      { inf: 1,   wave: 0, swirl: 0, iris: 0,   torus: 0, sparks: 0 },
+  listening: { inf: .3,  wave: 1, swirl: 0, iris: 0,   torus: 0, sparks: .55 },
+  thinking:  { inf: .12, wave: 0, swirl: 1, iris: 0,   torus: 0, sparks: 1 },
+  speaking:  { inf: .1,  wave: 0, swirl: 0, iris: 1,   torus: 0, sparks: 0 },
+  executing: { inf: .1,  wave: 0, swirl: 0, iris: 0,   torus: 1, sparks: .3 },
+  success:   { inf: .5,  wave: 0, swirl: 0, iris: .6,  torus: 0, sparks: 0 },
+  error:     { inf: .8,  wave: 0, swirl: 0, iris: 0,   torus: 0, sparks: 0 },
+  offline:   { inf: 1,   wave: 0, swirl: 0, iris: 0,   torus: 0, sparks: 0 },
+};
 const ORB_LIVE = { idle: 0.45, listening: 0.95, thinking: 1, speaking: 1, executing: 0.85, success: 0.8, error: 0.3, offline: 0.12 };
 const OrbHub = {
   base: 'idle', flash: null, flashUntil: 0, listening: 0, executing: null, amp: 0, orbs: new Set(), timer: null,
@@ -1314,58 +1325,64 @@ window.addEventListener('online', () => OrbHub.refresh()); window.addEventListen
 
 const ORB_VS = 'attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}';
 const ORB_FS = `precision highp float;
-uniform vec2 uRes;uniform float uT,uGlow,uRing,uAmp,uPart,uOrbit,uSpin,uSat,uFlash,uLive;uniform vec3 uA,uB,uRim;
+uniform vec2 uRes;uniform float uT,uGlow,uRing,uAmp,uPart,uOrbit,uSpin,uSat,uFlash,uLive,uInf,uWave,uSwirl,uIris,uTorus;uniform vec3 uA,uB,uRim;
+float h1(float n){return fract(sin(n*127.1)*43758.5453);}
 float seg(vec2 p,vec2 a,vec2 b){vec2 pa=p-a,ba=b-a;float h=clamp(dot(pa,ba)/dot(ba,ba),0.,1.);return length(pa-ba*h);}
-vec3 lem(float t,float ang,float w){float s=sin(t),c=cos(t),d=1.+s*s;vec3 q=vec3(.70*c/d,.70*s*c/d,.16*sin(2.*t)+w*sin(3.*t+uT*1.3));
-  return vec3(q.x*cos(ang)+q.z*sin(ang),q.y*.92-q.x*sin(ang)*.08,-q.x*sin(ang)+q.z*cos(ang));}
+// infinity (lemniscate) turned gently in 3D; z tells which strand is in front
+vec3 lem(float t,float ang){float s=sin(t),c=cos(t),d=1.+s*s;float x=.80*c/d,y=.80*s*c/d,z=.30*s;return vec3(x*cos(ang)+z*sin(ang),y,-x*sin(ang)+z*cos(ang));}
 void main(){
   vec2 p=(gl_FragCoord.xy*2.-uRes)/min(uRes.x,uRes.y);
-  float r=length(p); float th=atan(p.y,p.x);
-  // breathing, liquid edge that ripples with the state and with the voice
-  float R=.68+.018*sin(uT*1.15)*(.4+uLive)+uAmp*.045;
-  float wob=uLive*(.013*sin(3.*th+uT*1.7)+.009*sin(5.*th-uT*2.3)+.005*sin(7.*th+uT*3.1))+uAmp*(.022*sin(4.*th+uT*6.)+.012*sin(6.*th-uT*8.3));
-  float Rw=R*(1.+wob);
-  vec3 mid=mix(uA,uB,.5+.5*sin(uT*.35)); vec3 col=vec3(0.); float al=0.;
-  float halo=exp(-max(r-Rw,0.)*6.)*.32*uGlow*(1.+uAmp*.8+.25*uLive*sin(uT*1.4)); col+=mid*halo; al+=halo*.9;
-  for(int i=0;i<3;i++){float fi=float(i);float rr=Rw+.07+fi*.065+uAmp*.12*(1.-fi*.3)+.015*sin(uT*1.6+fi*1.7);
-    float ring=exp(-abs(r-rr)*110.)*uRing*(.55-.15*fi)*(.8+.4*sin(th*2.+uT*2.+fi));col+=uA*ring;al+=ring;}
+  p.y-=.016*sin(uT*.9)*(1.-uWave); // idle: floats gently
+  float R=.60*(1.+uAmp*.035); float r=length(p),th=atan(p.y,p.x);
+  vec3 mid=mix(uA,uB,.5+.5*sin(uT*.3)); vec3 col=vec3(0.); float al=0.;
+  float halo=exp(-max(r-R,0.)*7.)*.30*uGlow*(1.+uAmp*.9); col+=mid*halo; al+=halo*.85;
+  // listening: rings that open with your voice
+  for(int i=0;i<3;i++){float fi=float(i);float rr=R+.06+fi*.055+uAmp*.10*(1.-fi*.25)+.01*sin(uT*1.8+fi*2.);
+    float ring=exp(-abs(r-rr)*150.)*uRing*(.6-.15*fi)*(.85+.3*sin(th*3.+uT*2.+fi));col+=uA*ring;al+=ring;}
+  // listening: a voice waveform on both sides
+  if(uWave>.01){float ax=abs(p.x)-R-.025;if(ax>0.&&ax<.37){float bin=floor(ax*95.),bx=fract(ax*95.);
+    float env=exp(-ax*6.5)*(1.-smoothstep(.28,.37,ax));float hgt=(.018+.24*uAmp*(.3+.7*h1(bin+floor(uT*16.)*13.)))*env*(.65+.35*sin(bin*.8+uT*9.));
+    float bar=smoothstep(.5,.2,abs(bx-.5))*smoothstep(hgt,hgt-.01,abs(p.y));col+=mix(uA,vec3(1.),.45)*bar*uWave;al+=bar*uWave;}}
+  // working: small lights circling
   for(int i=0;i<3;i++){float an=uT*1.3+float(i)*2.0944;vec2 op=vec2(cos(an)*(R+.12),sin(an)*(R+.12)*.32);
     float dt=(exp(-length(p-op)*40.)+exp(-length(p-op)*12.)*.25)*uOrbit*(.6+.4*sin(uT*3.+float(i)));col+=uA*dt;al+=dt;}
-  if(r<Rw+.012){
-    vec2 q=p/Rw; float z=sqrt(max(1.-dot(q,q),0.)); vec3 n=vec3(q,z);
-    vec3 inner=vec3(.015,.03,.07)+mix(uB,uA,q.y*.5+.5)*.06*(1.-z*.5);
-    vec2 cq=q*(1.+.20*(1.-z));
-    // flowing light inside the glass: two drifting glows and a slow swirl
-    vec2 w1=vec2(cos(uT*.71),sin(uT*.93))*.38; vec2 w2=vec2(cos(uT*.53+2.1),sin(uT*.61+1.3))*.42;
-    float b1=exp(-dot(cq-w1,cq-w1)*4.5), b2=exp(-dot(cq-w2,cq-w2)*5.5);
-    float sw=.5+.5*sin(3.*atan(cq.y,cq.x)+length(cq)*7.-uT*(.6+1.6*uLive));
-    inner+=(uA*b1*.30+uB*b2*.28)*(.35+uLive)+mid*sw*.045*(.4+uLive)*(1.-z*.3);
-    float ang=(.40+.22*uLive)*sin(uT*uSpin*1.3)+.12*sin(uT*.37); float best=9.,bt=0.; vec3 prev=lem(0.,ang,.05*uLive);
-    for(int k=1;k<=48;k++){float t=float(k)/48.*6.28318;vec3 cur=lem(t,ang,.05*uLive);float d=seg(cq,prev.xy,cur.xy);if(d<best){best=d;bt=t;}prev=cur;}
-    float depth=.6+.4*sin(bt*2.+ang);
-    float strand=.75+.25*sin(bt*9.-uT*2.2);
-    // light running along the infinity
-    float comet=pow(.5+.5*cos((bt-uT*(.7+1.8*uLive))*2.),10.);
-    float band=smoothstep(.065,.0,best); float strands=.55+.45*sin(best*170.-uT*1.5);
-    float core=(exp(-best*30.)*1.05+exp(-best*7.)*.42+band*strands*.38)*strand*depth*(1.+uAmp*1.1)*uGlow*(.55+.95*comet*(.5+uLive));
-    vec3 cc=mix(uA,uB,.5+.5*sin(bt+uT*(.4+.6*uLive)));
-    inner+=cc*core+vec3(1.)*exp(-best*110.)*.30*uGlow*(.6+.8*comet);
-    if(uPart>.01){vec2 g=cq*13.+vec2(uT*.7,-uT*.45);vec2 id=floor(g);vec2 f=fract(g)-.5;float h=fract(sin(dot(id,vec2(12.9898,78.233)))*43758.5453);
-      float sp=smoothstep(.07,.0,length(f-(vec2(fract(h*7.),fract(h*13.))-.5)*.6))*step(.80,h);inner+=uB*sp*uPart*.9;}
-    vec3 L=normalize(vec3(-.55,.62,.56)); float fres=pow(1.-z,3.);
-    float spec=pow(max(dot(reflect(-L,n),vec3(0.,0.,1.)),0.),80.);
-    float arc=smoothstep(.02,.0,abs(length(q-vec2(.04,-.04))-.86))*smoothstep(.3,.9,-q.x+q.y);
+  if(r<R+.012){
+    vec2 q=p/R; float z=sqrt(max(1.-dot(q,q),0.)); vec3 n=vec3(q,z); float fres=pow(1.-z,3.);
+    vec2 cq=q*(1.+.18*(1.-z)); float l=length(cq),a=atan(cq.y,cq.x);
+    vec3 inner=vec3(.012,.022,.055)+mix(uB,uA,q.y*.5+.5)*.07*(1.-z*.4)+mid*exp(-l*l*2.2)*.10*(.5+uLive);
+    // idle: a clean, even infinity ribbon
+    if(uInf>.01){float ang=.32*sin(uT*.35*(.6+uSpin));float best=9.,bt=0.,bz=0.;vec3 pv=lem(0.,ang);
+      for(int k=1;k<=64;k++){float t=float(k)/64.*6.28318;vec3 cu=lem(t,ang);float d=seg(cq,pv.xy,cu.xy);if(d<best){best=d;bt=t;bz=cu.z;}pv=cu;}
+      float w=.085;float rib=smoothstep(w,w-.014,best);float lines=.62+.38*cos(best/w*7.85);
+      float glow=exp(-best*16.)*.30;float front=.72+.28*smoothstep(-.3,.3,bz);
+      vec3 cc=mix(uA,uB,.5+.5*sin(bt+uT*.25));
+      inner+=(cc*(rib*lines*.85+glow)+vec3(1.)*rib*exp(-best*60.)*.18)*front*uInf*uGlow*(1.+uAmp*.6);}
+    // thinking: energy swirls inward and the core brightens
+    if(uSwirl>.01){float sw=0.;for(int i=0;i<3;i++){float fi=float(i);float ph=a*2.+l*(6.+fi*2.)-uT*(1.8+fi*.8)+fi*2.1+sin(l*4.-uT*1.3)*1.2;sw+=exp(-abs(sin(ph))*8.)*(.55+.45*sin(fi*1.7+uT));}
+      inner+=mix(uA,uB,.5+.5*sin(a+uT))*sw*.30*uSwirl*(1.-l*.35)+mix(uA,vec3(1.),.35)*exp(-l*l*8.)*.38*uSwirl*(.75+.25*sin(uT*3.));}
+    // speaking: an iridescent band that pulses with the voice
+    if(uIris>.01){float u=dot(cq,vec2(-.7071,.7071)),v=dot(cq,vec2(.7071,.7071));float pul=.55+uAmp*1.3;
+      for(int i=0;i<3;i++){float fi=float(i)-1.;float wv=u-fi*.17+.10*sin(v*3.+uT*2.+fi)+.04*sin(v*8.-uT*5.);float bI=exp(-wv*wv*(22./pul))*(fi==0.?1.:.45);
+        vec3 c1=mix(vec3(.3,.85,1.),vec3(.78,.42,1.),.5+.5*sin(v*2.+uT+fi*2.));inner+=mix(c1,vec3(.35,1.,.6),exp(-wv*wv*70.)*(fi==0.?1.:0.))*bI*.62*uIris;}}
+    // working: a ring of energy turning inside the glass
+    if(uTorus>.01){for(int i=0;i<2;i++){float fi=float(i);float ca=cos(uT*.6+fi*1.57),sa=sin(uT*.6+fi*1.57);vec2 rq=vec2(cq.x*ca-cq.y*sa,cq.x*sa+cq.y*ca);
+      float e=length(vec2(rq.x,rq.y/(.32+.12*sin(uT*.9+fi))));float d=abs(e-.66);inner+=mix(uA,vec3(1.),.3)*exp(-d*26.)*(.55+.45*sin(atan(rq.y,rq.x)*2.-uT*4.))*.95*uTorus;}}
+    if(uPart>.01){vec2 g=cq*13.+vec2(uT*.7,-uT*.45)*(1.+uSwirl*1.5);vec2 id=floor(g);vec2 f=fract(g)-.5;float h=fract(sin(dot(id,vec2(12.9898,78.233)))*43758.5453);
+      float sp=smoothstep(.07,.0,length(f-(vec2(fract(h*7.),fract(h*13.))-.5)*.6))*step(.80,h);inner+=mix(uB,vec3(1.,.6,1.),.4)*sp*uPart*.9;}
+    // glass: rim light, a soft highlight top-left and a thin reflection below
+    vec3 L=normalize(vec3(-.55,.62,.56));float spec=pow(max(dot(reflect(-L,n),vec3(0.,0.,1.)),0.),90.);
+    float soft=exp(-dot(q-vec2(-.36,.42),q-vec2(-.36,.42))*14.)*.10;
+    float arc=smoothstep(.022,.0,abs(length(q-vec2(.03,-.03))-.86))*smoothstep(.3,.9,-q.x+q.y);
     float low=smoothstep(.04,.0,abs(length(q-vec2(-.03,.05))-.88))*smoothstep(.2,.9,q.x-q.y)*.5;
-    float shimmer=1.+.35*uLive*sin(th*2.+uT*2.)+.25*uAmp*sin(th*5.-uT*7.);
-    vec3 rimc=mix(uRim,uB,.5+.5*sin(th+uT*.8))*shimmer;
-    vec3 sph=inner+rimc*fres*1.25+vec3(spec)*.9+vec3(arc)*.16+uRim*low*.22;
-    float edge=smoothstep(Rw+.004,Rw-.006,r);
-    col=mix(col,sph,edge); al=mix(al,1.,edge);
+    vec3 rimc=mix(uRim,uB,.5+.5*sin(th+uT*.6))*(1.+.25*uAmp*sin(th*4.-uT*6.));
+    rimc=mix(rimc,vec3(1.,.38,.78),smoothstep(-.2,-.95,q.y)*uSwirl*.85);
+    vec3 sph=inner+rimc*fres*1.3+vec3(spec)*.85+vec3(soft)+vec3(arc)*.15+uRim*low*.22;
+    float edge=smoothstep(R+.004,R-.006,r);col=mix(col,sph,edge);al=mix(al,1.,edge);
   }
   col+=uFlash*mid*exp(-r*1.8)*.5;
-  float fade=smoothstep(1.0,.82,max(abs(p.x),abs(p.y))); col*=fade; al*=fade;
-  float lum=dot(col,vec3(.299,.587,.114)); col=mix(vec3(lum),col,uSat);
-  al=clamp(al,0.,1.); gl_FragColor=vec4(min(col,vec3(al)),al);
+  float fade=smoothstep(1.0,.84,max(abs(p.x),abs(p.y)));col*=fade;al*=fade;
+  float lum=dot(col,vec3(.299,.587,.114));col=mix(vec3(lum),col,uSat);
+  al=clamp(al,0.,1.);gl_FragColor=vec4(min(col,vec3(al)),al);
 }`;
 class Orb {
   constructor(host) {
@@ -1384,10 +1401,10 @@ class Orb {
     const pr = gl.createProgram(); gl.attachShader(pr, v); gl.attachShader(pr, f); gl.linkProgram(pr); if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) return false;
     gl.useProgram(pr); const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
     const loc = gl.getAttribLocation(pr, 'a'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-    this.u = {}; for (const n of ['uLive', 'uRes', 'uT', 'uGlow', 'uRing', 'uAmp', 'uPart', 'uOrbit', 'uSpin', 'uSat', 'uFlash', 'uA', 'uB', 'uRim']) this.u[n] = gl.getUniformLocation(pr, n);
+    this.u = {}; for (const n of ['uInf', 'uWave', 'uSwirl', 'uIris', 'uTorus', 'uLive', 'uRes', 'uT', 'uGlow', 'uRing', 'uAmp', 'uPart', 'uOrbit', 'uSpin', 'uSat', 'uFlash', 'uA', 'uB', 'uRim']) this.u[n] = gl.getUniformLocation(pr, n);
     gl.clearColor(0, 0, 0, 0); return true;
   }
-  target() { const s = this.preview || OrbHub.state(); const d = ORB_STATES[s]; return { s, a: d[0], b: d[1], rim: d[2], glow: d[3], ring: d[4], part: d[5], orbit: d[6], spin: d[7], sat: d[8], live: ORB_LIVE[s] }; }
+  target() { const s = this.preview || OrbHub.state(); const d = ORB_STATES[s]; const k = ORB_LOOK[s]; return { s, a: d[0], b: d[1], rim: d[2], glow: d[3], ring: d[4], part: Math.max(d[5], k.sparks), orbit: d[6], spin: d[7], sat: d[8], live: ORB_LIVE[s], inf: k.inf, wave: k.wave, swirl: k.swirl, iris: k.iris, torus: k.torus }; }
   wake() {
     const s = this.target().s; if (s !== this.last) { if (s === 'success' || s === 'listening') this.flashV = s === 'success' ? 1 : 0.4; this.last = s; }
     if (this.host.dataset) this.host.dataset.state = s;
@@ -1414,7 +1431,7 @@ class Orb {
     const tg = this.target(); const k = snap ? 1 : Math.min(1, dt * 3.2);
     if (!this.cur) this.cur = JSON.parse(JSON.stringify(tg));
     const L = (x, y) => x + (y - x) * k; const C = this.cur;
-    for (const key of ['glow', 'ring', 'part', 'orbit', 'spin', 'sat', 'live']) C[key] = L(C[key] == null ? tg[key] : C[key], tg[key]);
+    for (const key of ['glow', 'ring', 'part', 'orbit', 'spin', 'sat', 'live', 'inf', 'wave', 'swirl', 'iris', 'torus']) C[key] = L(C[key] == null ? tg[key] : C[key], tg[key]);
     // while speaking or thinking keep the energy moving even if the phone sends no word timing
     if (!snap && !Speaker.src && (tg.s === 'speaking' || this.preview === 'speaking')) OrbHub.pulse(0.30 + 0.45 * Math.abs(Math.sin(now / 137) * Math.sin(now / 341)));
     if (!snap && tg.s === 'thinking') OrbHub.pulse(0.12 + 0.12 * Math.abs(Math.sin(now / 420)));
@@ -1424,6 +1441,7 @@ class Orb {
     const u = this.u;
     gl.uniform2f(u.uRes, w, h); gl.uniform1f(u.uT, this.t + 3); gl.uniform1f(u.uGlow, C.glow); gl.uniform1f(u.uRing, C.ring); gl.uniform1f(u.uAmp, snap ? 0.2 : OrbHub.amp);
     gl.uniform1f(u.uPart, C.part); gl.uniform1f(u.uOrbit, C.orbit); gl.uniform1f(u.uSpin, C.spin); gl.uniform1f(u.uSat, C.sat); gl.uniform1f(u.uFlash, this.flashV); gl.uniform1f(u.uLive, C.live);
+    gl.uniform1f(u.uInf, C.inf); gl.uniform1f(u.uWave, C.wave); gl.uniform1f(u.uSwirl, C.swirl); gl.uniform1f(u.uIris, C.iris); gl.uniform1f(u.uTorus, C.torus);
     gl.uniform3fv(u.uA, C.a); gl.uniform3fv(u.uB, C.b); gl.uniform3fv(u.uRim, C.rim);
     gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     this.frames++; this.host.dataset.frames = this.frames;
