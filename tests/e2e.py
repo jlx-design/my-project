@@ -48,6 +48,7 @@ try:
             stop() { this.stopped = true; setTimeout(() => this.onend && this.onend(), 10); } }; };
           try { Object.defineProperty(window, 'webkitSpeechRecognition', { value: undefined, configurable: true, writable: true }); window.SpeechRecognition = undefined; } catch (e) {}
           if (localStorage.getItem('fakeSR')) window.webkitSpeechRecognition = Fake(JSON.parse(localStorage.getItem('fakeSR'))); })();""")
+        ctx.add_init_script("window.JLN_NO_AUTOLISTEN = !localStorage.getItem('autoListenTest')")
         ctx.add_init_script("""(() => { window.__spoken = []; window.__cancels = 0;
           const voices = [{ name: 'Samantha', lang: 'en-US', voiceURI: 'sam', localService: true, default: true }, { name: 'Daniel (Enhanced)', lang: 'en-GB', voiceURI: 'dan', localService: true, default: false },
             { name: 'Karen', lang: 'en-AU', voiceURI: 'kar', localService: true, default: false }, { name: 'Bubbles', lang: 'en-US', voiceURI: 'bub', localService: true, default: false }, { name: 'Thomas', lang: 'fr-FR', voiceURI: 'tho', localService: true, default: false }];
@@ -569,6 +570,37 @@ try:
             page.goto(URL + '#evolve'); page.click('#c-hist'); page.wait_for_selector('.sheet >> text=Talking with Evolve')
             page.screenshot(path=f'{SHOTS}/23-evolve.png'); page.keyboard.press('Escape')
         check('Evolve companion: no Chat tab, tap once and talk, answers aloud, listens again, interrupt, goodbye, pause on silence, type instead', t_companion)
+
+        def t_siri_style():
+            page.evaluate("""localStorage.setItem('autoListenTest', '1'); localStorage.setItem('fakeSR', JSON.stringify([{t:'take a note', f:true, end:true}, {t:'Call the plumber on Monday', f:true}]))""")
+            page.goto(URL + '#evolve'); page.reload(); page.wait_for_selector('#c-orb [data-orb]')
+            page.evaluate("window.JLN_END_SILENCE_MS = 400; window.JLN_NO_SPEECH_MS = 3000; window.__spoken = []; window.__ttsDelay = 300")
+            # opens already listening: no tap
+            assert waitjs(page, "window.__srStarts >= 1", 5), 'starts listening by itself when the app opens'
+            try: ok = waitjs(page, "window.__spoken.some(u => /What should the note say/.test(u.text))", 10)
+            except Exception: ok = False
+            assert ok, 'answers the first request aloud: ' + json.dumps(page.evaluate("({spoken: window.__spoken.map(u => u.text), hint: document.querySelector('#c-hint') && document.querySelector('#c-hint').textContent, heard: document.querySelector('#c-heard') && document.querySelector('#c-heard').textContent, reply: document.querySelector('#c-reply') && document.querySelector('#c-reply').textContent, st: document.documentElement.dataset.orbState, starts: window.__srStarts})"))
+            assert waitjs(page, "window.__spoken.some(u => /Saved to your Vault/.test(u.text))", 10), 'follow-up handled hands-free'
+            assert page.evaluate("!!document.querySelector('.edge-glow')"), 'edge glow is on the page'
+            assert waitjs(page, "document.documentElement.dataset.orbState === 'listening' && getComputedStyle(document.querySelector('.edge-glow')).opacity > 0.5", 6), 'edge glow shows while listening'
+            page.screenshot(path=f'{SHOTS}/26-siri-style.png')
+            page.click('#c-end'); assert waitjs(page, "getComputedStyle(document.querySelector('.edge-glow')).opacity < 0.1", 3), 'glow fades when it stops'
+            # tap anywhere on the empty screen starts it again
+            page.evaluate("localStorage.setItem('fakeSR', JSON.stringify([{t:'what time is it', f:true}])); window.__srStarts = 0; window.__spoken = []")
+            page.click('#c-hint'); assert waitjs(page, "window.__srStarts >= 1", 4), 'tap anywhere starts listening'
+            page.click('#c-end')
+            # the setting turns it off
+            page.goto(URL + '#control'); page.wait_for_selector('#cauto-listen', state='attached'); page.click('label.switch:has(#cauto-listen)'); assert waitjs(page, 'JLN.S.autoListen === false', 3); page.wait_for_timeout(500)
+            page.evaluate("window.__srStarts = 0"); page.goto(URL + '#evolve'); page.reload(); page.wait_for_selector('#c-orb [data-orb]'); page.wait_for_timeout(1500)
+            assert not page.evaluate("window.__srStarts"), 'waits for a tap when the setting is off: ' + str(page.evaluate("[window.__srStarts, JLN.S.autoListen]"))
+            page.goto(URL + '#control'); page.wait_for_selector('#cauto-listen', state='attached'); page.click('label.switch:has(#cauto-listen)'); assert waitjs(page, 'JLN.S.autoListen === true', 3)
+            page.evaluate("localStorage.removeItem('autoListenTest'); localStorage.removeItem('fakeSR')"); page.goto(URL + '#evolve'); page.reload(); page.wait_for_selector('#c-orb [data-orb]')
+        def t_siri_safe():
+            try: t_siri_style()
+            except Exception as e:
+                page.screenshot(path=f'{SHOTS}/zz-siri-fail.png'); raise AssertionError(str(e)[:200] + ' at ' + page.evaluate("location.href + ' | ' + (document.querySelector('#view h2') || {}).textContent"))
+            finally: page.evaluate("localStorage.removeItem('autoListenTest'); localStorage.removeItem('fakeSR')")
+        check('Siri-style: opens already listening, edge glow while listening, tap anywhere to talk, setting to turn it off', t_siri_safe)
 
         def t_companion_local_slow():
             # Like the owner's phone: no cloud credits, on-device AI installed, slow to load after the app opens

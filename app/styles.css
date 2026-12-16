@@ -409,3 +409,21 @@ html[data-route="evolve"] .nav a { color: #8d9bb5; } html[data-route="evolve"] .
 .natural .list { margin-top: 4px; } .natural h3 .tag { margin-left: 6px; vertical-align: middle; }
 .c-times { margin: 8px 0 0; font-size: var(--t-xs); color: #5f708c; } .c-times:empty { display: none; }
 .c-fast { width: min(560px, calc(100% - 32px)); margin: 0 auto; padding: 12px 14px; border-radius: 14px; background: rgba(120, 160, 255, .08); border: 1px solid rgba(150, 180, 240, .16); color: #c9d6ee; font-size: var(--t-s); text-align: center; position: absolute; left: 50%; transform: translateX(-50%); bottom: 150px; z-index: 2; }
+
+/* Edge glow: a band of light round the screen while Evolve listens, thinks or speaks */
+@property --eg-a { syntax: '<angle>'; inherits: true; initial-value: 0deg; }
+.edge-glow { position: fixed; inset: 0; z-index: 60; pointer-events: none; opacity: 0; transition: opacity .45s ease; --amp: 0; --eg-w: calc(3px + var(--amp) * 9px); animation: eg-spin 7s linear infinite; }
+.edge-glow i { position: absolute; inset: 0; border-radius: 48px; padding: var(--eg-w);
+  background: conic-gradient(from var(--eg-a), #2f6bff, #7c5cff, #22d3ee, #4f8cff, #b06cff, #2f6bff);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; }
+.edge-glow .eg-soft { --eg-w: calc(14px + var(--amp) * 22px); padding: var(--eg-w); filter: blur(16px); opacity: .75; }
+.edge-glow .eg-line { filter: blur(1.5px); }
+html[data-orb-state="listening"] .edge-glow, html[data-orb-state="speaking"] .edge-glow { opacity: 1; }
+html[data-orb-state="thinking"] .edge-glow { opacity: .65; animation-duration: 2.4s; }
+@keyframes eg-spin { to { --eg-a: 360deg; } }
+@media (prefers-reduced-motion: reduce) { .edge-glow { animation: none; } }
+/* while talking, the orb steps back a little, the way the glow takes over */
+html[data-orb-state="listening"] .c-orb, html[data-orb-state="speaking"] .c-orb, html[data-orb-state="thinking"] .c-orb { transform: scale(.86); }
+.c-orb { transition: transform .5s cubic-bezier(.2,.8,.2,1); }
+.companion { cursor: pointer; }
+.companion .c-controls, .companion .c-type, .companion .c-links { cursor: auto; }

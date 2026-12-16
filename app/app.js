@@ -2,7 +2,7 @@
    Sections: utils · store · activity log · settings · AI providers · orchestrator · views · router */
 (() => {
 'use strict';
-const VERSION = '1.5.4';
+const VERSION = '1.6.0';
 
 /* ---------- utils ---------- */
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -102,18 +102,29 @@ async function sha256(text) {
   try { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)); return [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join(''); }
   catch { let h = 0; for (const c of text) h = (h * 31 + c.charCodeAt(0)) | 0; return 'x' + (h >>> 0).toString(16); }
 }
-let lastHash = null;
+let lastHash = null, lastAt = '';
 let logQueue = Promise.resolve();
 function log(actor, event, detail = '') { const run = logQueue.then(() => logNow(actor, event, detail)).catch(() => {}); logQueue = run; return run; }
+// Walk the chain from the first entry by its links (not by time), so entries saved in the same millisecond still verify.
+function chainOrder(all) {
+  const byPrev = new Map(); all.forEach((e) => { if (!byPrev.has(e.prev)) byPrev.set(e.prev, []); byPrev.get(e.prev).push(e); });
+  const hashes = new Set(all.map((e) => e.hash)); const roots = all.filter((e) => !hashes.has(e.prev)).sort((a, b) => a.at.localeCompare(b.at));
+  const out = []; let cur = roots[0]; const seen = new Set();
+  while (cur && !seen.has(cur.id)) { out.push(cur); seen.add(cur.id); const next = (byPrev.get(cur.hash) || []).sort((a, b) => a.at.localeCompare(b.at)); cur = next[0]; }
+  if (out.length < all.length) { const rest = all.filter((e) => !seen.has(e.id)).sort((a, b) => a.at.localeCompare(b.at)); out.push(...rest); out.broken = true; }
+  return out;
+}
 async function logNow(actor, event, detail = '') {
-  if (lastHash === null) { const all = await Store.all('activity'); all.sort((a, b) => a.at.localeCompare(b.at)); lastHash = all.length ? all[all.length - 1].hash : 'genesis'; }
-  const entry = { id: uid(), actor, event, detail: String(detail).slice(0, 300), at: now(), prev: lastHash };
+  if (lastHash === null) { const all = await Store.all('activity'); all.sort((a, b) => a.at.localeCompare(b.at)); lastHash = all.length ? chainOrder(all).pop().hash : 'genesis'; lastAt = all.length ? all[all.length - 1].at : ''; }
+  // two entries in the same millisecond would make the order ambiguous: keep timestamps strictly increasing
+  let at = now(); if (lastAt && at <= lastAt) at = new Date(Date.parse(lastAt) + 1).toISOString(); lastAt = at;
+  const entry = { id: uid(), actor, event, detail: String(detail).slice(0, 300), at, prev: lastHash };
   entry.hash = await sha256(entry.prev + entry.at + entry.actor + entry.event + entry.detail);
   lastHash = entry.hash; await Store.put('activity', entry);
 }
 
 /* ---------- settings ---------- */
-const DEFAULTS = { callMe: 'Boss', voiceEngine: 'device', naturalVoice: 'af_heart', ttsReady: false, ttsError: '', ttsRtf: 0, speakMode: '', personality: 'natural', voiceURI: '', voiceName: '', voiceRate: 1, voicePitch: 1, voiceFilter: 'all', voiceMode: 'instant', localModel: '', localReady: false, connectHidden: false, asrReady: false, asrError: '', googleClientId: '', gmailToken: '', gmailExp: 0, gAuthState: '', gPending: '', name: 'Joshua', theme: 'daylight', lightTheme: 'daylight', darkTheme: 'graphite', accent: '', size: 'm', model: 'claude-sonnet-5-5', memoryCollection: true, localOnly: false, gatewayUrl: '', gatewayToken: '', proactivity: 'gentle', quietStart: '21:00', quietEnd: '07:00', voiceLang: 'en-GB', speakReplies: false };
+const DEFAULTS = { callMe: 'Boss', autoListen: true, voiceEngine: 'device', naturalVoice: 'af_heart', ttsReady: false, ttsError: '', ttsRtf: 0, speakMode: '', personality: 'natural', voiceURI: '', voiceName: '', voiceRate: 1, voicePitch: 1, voiceFilter: 'all', voiceMode: 'instant', localModel: '', localReady: false, connectHidden: false, asrReady: false, asrError: '', googleClientId: '', gmailToken: '', gmailExp: 0, gAuthState: '', gPending: '', name: 'Joshua', theme: 'daylight', lightTheme: 'daylight', darkTheme: 'graphite', accent: '', size: 'm', model: 'claude-sonnet-5-5', memoryCollection: true, localOnly: false, gatewayUrl: '', gatewayToken: '', proactivity: 'gentle', quietStart: '21:00', quietEnd: '07:00', voiceLang: 'en-GB', speakReplies: false };
 const S = { ...DEFAULTS };
 async function loadSettings() { const rows = await Store.all('settings'); rows.forEach((r) => { S[r.id] = r.value; }); if (S.theme !== 'auto' && !THEMES.some((t) => t[0] === S.theme)) S.theme = 'daylight'; applyTheme(); }
 async function setSetting(key, value) { S[key] = value; await Store.put('settings', { id: key, value }); if (['theme', 'lightTheme', 'darkTheme', 'accent', 'size'].includes(key)) applyTheme(); }
@@ -939,6 +950,7 @@ const SpeechDiag = { tries: 0, started: 0, ended: 0, errors: [], silent: 0 };
 // Speak one utterance on the phone's own voice. iPhone's speech engine sometimes sticks in a paused state or never reports the end:
 // resume it first, and stop waiting after a generous time so the conversation can't freeze on "Speaking".
 function deviceSay(sy, u, done) {
+  const silentBefore = SpeechDiag.silent; const doneOrig = done; done = () => { if (Companion.needsTap && SpeechDiag.silent > silentBefore) cHint('Tap the screen once so I can speak out loud.'); doneOrig(); };
   let fired = false, began = false; const fin = () => { if (fired) return; fired = true; clearTimeout(guard); done(); };
   const prevStart = u.onstart; u.onstart = (e) => { began = true; SpeechDiag.started++; prevStart && prevStart(e); };
   const prevEnd = u.onend; u.onend = (e) => { SpeechDiag.ended++; fin(); prevEnd && prevEnd(e); };
@@ -1587,6 +1599,41 @@ function showTimes() {
   const parts = []; parts.push('Thinking ' + sec(t.heard, t.first || t.done || Date.now())); if (t.sound) parts.push('voice started after ' + sec(t.heard, t.sound));
   cTimes(parts.join(' · ')); Companion.lastTimes = parts.join(' · ');
 }
+/* Siri-style: a glow runs round the edge of the screen while Evolve listens, thinks or speaks,
+   and it starts listening as soon as the app opens (no tap needed where the phone allows it). */
+const EdgeGlow = {
+  el: null, raf: 0, g: 0,
+  mount() {
+    if (this.el) return; const el = document.createElement('div'); el.className = 'edge-glow'; el.setAttribute('aria-hidden', 'true');
+    el.innerHTML = '<i class="eg-soft"></i><i class="eg-line"></i>'; document.body.appendChild(el); this.el = el;
+    document.addEventListener('jln:voice', () => this.tick()); this.tick();
+  },
+  tick() {
+    if (this.raf) return; const loop = () => {
+      const st = document.documentElement.dataset.orbState; const live = ['listening', 'speaking', 'thinking'].includes(st);
+      if (!OrbHub.orbs.size) OrbHub.amp *= 0.9; // nothing else is drawing, so let the level fall back
+      this.g = Math.max(this.g * 0.88, OrbHub.amp); this.el && this.el.style.setProperty('--amp', this.g.toFixed(3));
+      this.raf = live || this.g > 0.02 ? requestAnimationFrame(loop) : 0;
+    }; this.raf = requestAnimationFrame(loop);
+  },
+};
+setInterval(() => { if (['listening', 'speaking', 'thinking'].includes(document.documentElement.dataset.orbState)) EdgeGlow.tick(); }, 500);
+// Unlock sound on the first touch after Evolve started listening by itself (iPhone only plays sound after a tap)
+function unlockSoundOnTouch() {
+  const go = () => { document.removeEventListener('pointerdown', go, true); Companion.needsTap = false; try { const sy = synth(); if (sy) { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; sy.speak(u); } } catch {} if (naturalOn()) unlockVoiceEl(); };
+  document.addEventListener('pointerdown', go, true);
+}
+let autoTried = 0;
+async function autoListen(why) {
+  if (!S.autoListen || Companion.on || document.hidden || !onRoute('evolve') || window.JLN_NO_AUTOLISTEN) return;
+  if (!(canInstant() || asrReady())) return; // nothing that can listen on its own yet
+  if (Date.now() - autoTried < 1500) return; autoTried = Date.now();
+  Companion.needsTap = true; unlockSoundOnTouch();
+  await companionStart('', { auto: why || true });
+  // the phone refused to start the microphone without a tap: make the whole screen the button
+  setTimeout(() => { if (!Companion.on && onRoute('evolve')) cHint(`${greeting()}, ${boss()}. Tap anywhere and talk to me.`); }, 2500);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(() => autoListen('return'), 400); else if (Companion.on && S.autoListen) companionStop('Paused while you were away.'); });
 function companionTap() {
   if (!Companion.on) return companionStart();
   if (Speaker.speaking) { Speaker.stop(); return; } // interrupt: the speak promise ends and listening resumes
@@ -1606,7 +1653,7 @@ async function renderEvolve() {
     <div class="c-center"><div class="c-stack">
     <button class="c-orb" id="c-orb" aria-label="Start talking">${orbHTML(270)}</button>
     <div class="orb-label c-label" data-orb-status>Ready</div>
-    <p class="c-hint" id="c-hint">${Companion.on ? 'Just speak. I’ll answer when you pause.' : `${greeting()}, ${esc(boss())}. Tap the orb and talk to me.`}</p>
+    <p class="c-hint" id="c-hint">${Companion.on ? 'Just speak. I’ll answer when you pause.' : `${greeting()}, ${esc(boss())}. Tap anywhere and talk to me.`}</p>
     <div class="c-captions ${CAP() ? '' : 'off'} ${Companion.heard || Companion.reply ? 'has' : ''}" aria-live="polite"><p class="c-you" id="c-heard">${esc(Companion.heard)}</p><p class="c-me" id="c-reply">${esc(Companion.reply)}</p><p class="c-times" id="c-times">${esc(Companion.lastTimes || '')}</p></div>
     </div></div>
     ${engineNote}
@@ -1621,7 +1668,8 @@ async function renderEvolve() {
     </div>
     <div class="c-links"><button class="linkish" id="c-hist">History</button></div>
   </div>`;
-  $('#c-orb').onclick = companionTap; $('#c-start').onclick = () => companionStart(); $('#c-end').onclick = () => companionStop();
+  $('#c-orb').onclick = (e) => { e.stopPropagation(); companionTap(); };
+  $('.companion').addEventListener('click', (e) => { if (e.target.closest('button, a, input, form, label, .c-fast, .c-controls, .c-links, .c-captions')) return; companionTap(); }); $('#c-start').onclick = () => companionStart(); $('#c-end').onclick = () => companionStop();
   $('#c-voice').onclick = voiceSheet;
   $('#c-cap').onclick = async () => { await setSetting('captions', !CAP()); renderEvolve(); };
   $('#c-kb').onclick = () => { const f = $('#c-type'); f.hidden = !f.hidden; if (!f.hidden) $('#c-type-in').focus(); };
@@ -2249,7 +2297,7 @@ async function openDraft(id) {
 
 async function renderActivity() {
   const all = (await Store.all('activity')).sort((a, b) => b.at.localeCompare(a.at));
-  let ok = true; const asc = [...all].reverse(); for (let i = 1; i < asc.length; i++) if (asc[i].prev !== asc[i - 1].hash) ok = false;
+  const ok = !all.length || !chainOrder(all).broken;
   if (!onRoute('activity')) return;
   view().innerHTML = `<div class="topbar"><h2 style="margin:0">Activity log</h2>${statusChip()}</div>
     <p class="muted" style="margin-top:0">Every action by you or the assistant, newest first. Entries are hash-chained: <span class="tag ${ok ? 'good' : 'bad'}">${ok ? 'Chain intact' : 'Chain broken'}</span></p>
@@ -2288,6 +2336,7 @@ async function renderControl() {
       <label class="field"><span>What should I call you?</span><input class="input" id="ccall" value="${esc(S.callMe || '')}" placeholder="Boss"></label>
       <label class="field"><span>Writing DNA — how you like to write (tone, spelling, sign-off)</span><textarea class="textarea" id="cdna" style="min-height:80px" placeholder="e.g. Formal but warm. British spelling. Short paragraphs. Sign off: Kind regards, Joshua">${esc(S.writingDna || '')}</textarea></label>
       <button class="btn small primary" id="csavep">Save profile</button></div>
+    <div class="card row"><div class="grow"><h3>Start listening when I open Evolve</h3><div class="faint">Like Siri: open the app and just talk. iPhone may ask for the microphone once each time the app opens.</div></div><label class="switch"><input type="checkbox" id="cauto-listen" ${S.autoListen ? 'checked' : ''} aria-label="Start listening when I open Evolve"><i></i></label></div>
     <div class="card" id="vcheck"><h3>Voice check</h3><p class="faint" style="margin:2px 0 10px">Can’t hear replies, or it mishears you? Turn the volume up, tap this, then send a screenshot of the result.</p><button class="btn small primary" id="vcrun">Run voice check</button><div id="vcout" style="margin-top:10px"></div></div>
     <div class="card"><h3>AI connection</h3><p class="faint">Your AI keys live on your own server, never in this app. This device only keeps its private access password. Leave the address empty when using the app from your own server.</p>
       <label class="field"><span>Gateway URL (leave empty to use this app\'s own server)</span><input class="input" id="cgw" placeholder="${esc(hostedWithApi() ? location.origin + "/api" : "https://your-gateway")}" value="${esc(S.gatewayUrl)}"></label>
@@ -2313,6 +2362,7 @@ async function renderControl() {
       <div class="row">${!persisted && navigator.storage && navigator.storage.persist ? '<button class="btn small" id="cpers">Protect storage</button>' : ''}<button class="btn small" id="cexp">Export everything</button><label class="btn small" style="cursor:pointer">Import backup<input type="file" id="cimp" accept=".json" hidden></label><button class="btn small danger" id="cwipe">Delete all data</button></div>
       <p class="faint">Cloud backup and sync across devices: Phase 6 (encrypted, Supabase Free).</p></div>
     <p class="faint">JLn Evolve v${VERSION} · <a href="#status">What works</a> · <a href="#activity">Activity log</a></p>`;
+  $('#cauto-listen').onchange = async (e) => { await setSetting('autoListen', e.target.checked); toast(e.target.checked ? 'Evolve will start listening when you open it' : 'Evolve will wait for a tap'); };
   $('#vcrun').onclick = async () => {
     const out = $('#vcout'); out.innerHTML = '<p class="faint">Speaking a test sentence…</p>';
     const b0 = { ...SpeechDiag, errors: [...SpeechDiag.errors] }; const t0 = Date.now();
@@ -2435,7 +2485,7 @@ async function boot() {
   if (!(await Store.all('activity')).length) await log('system', 'app.first_run', 'v' + VERSION);
   if (!S.fastChosen) { await setSetting('fastChosen', true); if (S.voiceEngine === 'natural') await setSetting('voiceEngine', 'device'); }
   if (S.companionEngine === 'mic' && !S.micReset1) { setSetting('companionEngine', ''); setSetting('micReset1', true); }
-  keepStorage(); syncManifest(); route(); detectClaude(); setTimeout(warmLocal, 300); setTimeout(() => answerQueued().catch(() => {}), 2000);
+  keepStorage(); syncManifest(); route(); detectClaude(); EdgeGlow.mount(); setTimeout(() => autoListen('open'), 700); setTimeout(warmLocal, 300); setTimeout(() => answerQueued().catch(() => {}), 2000);
   if ('serviceWorker' in navigator && !inArtifact && location.protocol !== 'file:') {
     const hadController = !!navigator.serviceWorker.controller; let reloaded = false;
     navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !reloaded) { reloaded = true; location.reload(); } });
