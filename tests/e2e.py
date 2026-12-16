@@ -60,11 +60,15 @@ try:
         errors = []
         page.on('pageerror', lambda e: (errors.append(str(e)), print('PAGEERROR', str(e.stack)[:1200], file=sys.stderr)))
         page.on('console', lambda m: errors.append(m.text) if m.type == 'error' else None)
-        gw_calls = []
+        gw_calls = []; gw_heads = []
         def gw(route):
             req = route.request
             if req.method == 'OPTIONS':
                 return route.fulfill(status=204, headers={'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'POST'})
+            if req.url.endswith('/keytest'):
+                bad = (req.headers.get('x-anthropic-key') or '').endswith('BAD')
+                return route.fulfill(status=400 if bad else 200, body=json.dumps({'error': 'ai_key_invalid'} if bad else {'ok': True, 'ms': 420}), headers={'content-type': 'application/json', 'access-control-allow-origin': '*'})
+            gw_heads.append(dict(req.headers))
             gw_calls.append(json.loads(req.post_data or '{}') if req.url.endswith('/chat') else {'audio': len(req.post_data_buffer or b'')})
             if req.headers.get('x-app-token') != 'secret-123':
                 return route.fulfill(status=401, body='{"error":"unauthorised"}', headers={'access-control-allow-origin': '*'})
@@ -595,6 +599,27 @@ try:
             assert not page.evaluate("window.__srStarts"), 'waits for a tap when the setting is off: ' + str(page.evaluate("[window.__srStarts, JLN.S.autoListen]"))
             page.goto(URL + '#control'); page.wait_for_selector('#cauto-listen', state='attached'); page.click('label.switch:has(#cauto-listen)'); assert waitjs(page, 'JLN.S.autoListen === true', 3)
             page.evaluate("localStorage.removeItem('autoListenTest'); localStorage.removeItem('fakeSR')"); page.goto(URL + '#evolve'); page.reload(); page.wait_for_selector('#c-orb [data-orb]')
+        def t_claude_key():
+            page.goto(URL + '#control'); page.wait_for_selector('#akey')
+            page.fill('#akey', 'hello'); page.click('#aksave'); expect(page.locator('#akout')).to_contain_text('starts with sk-ant-')
+            page.fill('#akey', 'sk-ant-api03-' + 'x' * 30 + 'BAD'); page.click('#aksave'); expect(page.locator('#akout')).to_contain_text('refused')
+            assert page.evaluate("JLN.S.anthropicKey") == '', 'a refused key is not saved'
+            good = 'sk-ant-api03-' + 'k' * 40 + 'Q7zX'
+            page.fill('#akey', good); page.click('#aksave'); page.wait_for_selector('text=Claude is connected')
+            page.wait_for_selector('#akcard >> text=sk-ant-…Q7zX'); assert page.input_value('#akey') == '', 'the key is not shown again'
+            page.goto(URL + '#evolve'); page.wait_for_selector('#c-orb [data-orb]')
+            page.click('#c-kb'); page.fill('#c-type-in', 'What should I focus on this week'); page.press('#c-type-in', 'Enter')
+            page.wait_for_selector('#c-reply:not(:empty)', timeout=6000)
+            assert gw_heads[-1].get('x-anthropic-key') == good, 'the key goes with the question'
+            assert gw_calls[-1].get('fast') is True, 'spoken conversations ask for the fast model'
+            page.click('#c-end')
+            exp = page.evaluate("(async () => { const r = await JLN.Store.all('settings'); return r.map(x => x.id) })()")
+            assert 'anthropicKey' in exp  # stored on the phone
+            page.goto(URL + '#control'); page.wait_for_selector('#akdel'); page.click('#akdel'); page.wait_for_selector('text=Key removed')
+            assert page.evaluate("JLN.S.anthropicKey") == ''
+            page.screenshot(path=f'{SHOTS}/27-claude-key.png')
+        check('Your Claude key: checks it, saves it on the phone, sends it with questions (fast model when talking), removes it', t_claude_key)
+
         def t_siri_safe():
             try: t_siri_style()
             except Exception as e:

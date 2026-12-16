@@ -2,7 +2,7 @@
    Sections: utils · store · activity log · settings · AI providers · orchestrator · views · router */
 (() => {
 'use strict';
-const VERSION = '1.6.0';
+const VERSION = '1.7.0';
 
 /* ---------- utils ---------- */
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -124,7 +124,7 @@ async function logNow(actor, event, detail = '') {
 }
 
 /* ---------- settings ---------- */
-const DEFAULTS = { callMe: 'Boss', autoListen: true, voiceEngine: 'device', naturalVoice: 'af_heart', ttsReady: false, ttsError: '', ttsRtf: 0, speakMode: '', personality: 'natural', voiceURI: '', voiceName: '', voiceRate: 1, voicePitch: 1, voiceFilter: 'all', voiceMode: 'instant', localModel: '', localReady: false, connectHidden: false, asrReady: false, asrError: '', googleClientId: '', gmailToken: '', gmailExp: 0, gAuthState: '', gPending: '', name: 'Joshua', theme: 'daylight', lightTheme: 'daylight', darkTheme: 'graphite', accent: '', size: 'm', model: 'claude-sonnet-5-5', memoryCollection: true, localOnly: false, gatewayUrl: '', gatewayToken: '', proactivity: 'gentle', quietStart: '21:00', quietEnd: '07:00', voiceLang: 'en-GB', speakReplies: false };
+const DEFAULTS = { callMe: 'Boss', anthropicKey: '', autoListen: true, voiceEngine: 'device', naturalVoice: 'af_heart', ttsReady: false, ttsError: '', ttsRtf: 0, speakMode: '', personality: 'natural', voiceURI: '', voiceName: '', voiceRate: 1, voicePitch: 1, voiceFilter: 'all', voiceMode: 'instant', localModel: '', localReady: false, connectHidden: false, asrReady: false, asrError: '', googleClientId: '', gmailToken: '', gmailExp: 0, gAuthState: '', gPending: '', name: 'Joshua', theme: 'daylight', lightTheme: 'daylight', darkTheme: 'graphite', accent: '', size: 'm', model: 'claude-sonnet-5-5', memoryCollection: true, localOnly: false, gatewayUrl: '', gatewayToken: '', proactivity: 'gentle', quietStart: '21:00', quietEnd: '07:00', voiceLang: 'en-GB', speakReplies: false };
 const S = { ...DEFAULTS };
 async function loadSettings() { const rows = await Store.all('settings'); rows.forEach((r) => { S[r.id] = r.value; }); if (S.theme !== 'auto' && !THEMES.some((t) => t[0] === S.theme)) S.theme = 'daylight'; applyTheme(); }
 async function setSetting(key, value) { S[key] = value; await Store.put('settings', { id: key, value }); if (['theme', 'lightTheme', 'darkTheme', 'accent', 'size'].includes(key)) applyTheme(); }
@@ -188,7 +188,7 @@ const Providers = {
     label: 'Cloud AI', locality: 'cloud',
     available: () => Cap.online && !!gatewayBase() && !!S.gatewayToken,
     async chat({ system, messages, onDelta, signal }) {
-      const r = await fetch(gatewayBase() + '/chat', { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-app-token': S.gatewayToken }, body: JSON.stringify({ system, messages, model: S.model, stream: true }) });
+      const r = await fetch(gatewayBase() + '/chat', { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-app-token': S.gatewayToken, ...(S.anthropicKey ? { 'x-anthropic-key': S.anthropicKey } : {}) }, body: JSON.stringify({ system, messages, model: S.model, stream: true, fast: !!Companion.on }) });
       if (!r.ok) { const t = await r.text(); let code = 'gateway_' + r.status; try { code = JSON.parse(t).error || code; } catch {} throw { code, message: t.slice(0, 200) }; }
       if ((r.headers.get('content-type') || '').includes('event-stream')) { const out = await readSSE(r, onDelta); return { text: out.text, model: out.model ? modelName(out.model.replace(/^databricks-/, '')) : modelName(S.model) }; }
       const j = await r.json(); onDelta && onDelta(j.text || ''); return { text: j.text, model: j.model || 'cloud' };
@@ -842,9 +842,9 @@ async function sendMessage(text, convId, opts = {}) {
     let res;
     try { res = await call(); }
     catch (e) {
-      const cloudDown = e && e.name !== 'AbortError' && (e.code === 'ai_credits_needed' || /^(gateway_5|ai_upstream|ai_rate)/.test(e.code || '') || e instanceof TypeError);
+      const cloudDown = e && e.name !== 'AbortError' && (e.code === 'ai_credits_needed' || e.code === 'ai_key_invalid' || e.code === 'ai_busy' || /^(gateway_5|ai_upstream|ai_rate)/.test(e.code || '') || e instanceof TypeError);
       if (provider !== Providers.local && cloudDown && Providers.local.available()) {
-        if (e.code === 'ai_credits_needed') Cap.cloudBlocked = true;
+        if (e.code === 'ai_credits_needed' || e.code === 'ai_key_invalid') { Cap.cloudBlocked = true; if (S.anthropicKey) toast(e.code === 'ai_key_invalid' ? 'Your Claude key was refused. Check it in Control Centre.' : 'Your Claude account has no credit left. Using the on-phone AI.'); }
         provider = Providers.local; renderStatus(); const by = $('#streaming .byline span:last-child'); if (by) by.textContent = localName(S.localModel);
         res = await call();
       } else throw e;
@@ -865,7 +865,7 @@ async function sendMessage(text, convId, opts = {}) {
       await Store.put('messages', { id: uid(), conv: conv.id, role: 'assistant', content: (kept.trim() ? kept.trim() + '\n\n' : '') + '_Stopped._', agent: agentName, model: '—', locality: 'cloud', at: now() });
     } else {
       OrbHub.show('error', 3500, e.code === 'ai_credits_needed' ? 'Needs attention · cloud AI has no credits' : 'Needs attention');
-      const why = e.code === 'local_slow' ? 'The on-device AI is taking too long to start on this phone. In **More → Control Centre → On-device AI**, tap **Remove**, then download **Lite**: it starts about twice as fast.' : e.code === 'ai_credits_needed' ? 'Cloud AI has no credits. For free AI, open **Control Centre → On-device AI** and tap **Download** (one time, on Wi-Fi). Then tap **Retry**.' : e.code === 'unauthorised' ? 'This device is not connected to your AI yet. Open your personal setup link once, then tap **Retry**.' : `The AI request failed (${e.code || e.message || 'network error'}).`;
+      const why = e.code === 'local_slow' ? 'The on-device AI is taking too long to start on this phone. In **More → Control Centre → On-device AI**, tap **Remove**, then download **Lite**: it starts about twice as fast.' : e.code === 'ai_credits_needed' ? 'Cloud AI has no credits. For free AI, open **Control Centre → On-device AI** and tap **Download** (one time, on Wi-Fi). Then tap **Retry**.' : e.code === 'ai_key_invalid' ? 'Your Claude (Anthropic) key was refused. Check it in **More → Control Centre → Your Claude key**, then tap **Retry**.' : e.code === 'unauthorised' ? 'This device is not connected to your AI yet. Open your personal setup link once, then tap **Retry**.' : `The AI request failed (${e.code || e.message || 'network error'}).`;
       await Store.put('messages', { id: uid(), conv: conv.id, role: 'assistant', content: `${why} Your message is saved.`, agent: 'System', model: '—', locality: 'local', retry: text, at: now() });
     }
   } finally { busy = false; aborter = null; setComposerBusy(false); Talk.pendingSpoken = false; Talk.spoken = false; if (VoiceState.state === 'thinking') VoiceState.set('idle'); }
@@ -2338,6 +2338,11 @@ async function renderControl() {
       <button class="btn small primary" id="csavep">Save profile</button></div>
     <div class="card row"><div class="grow"><h3>Start listening when I open Evolve</h3><div class="faint">Like Siri: open the app and just talk. iPhone may ask for the microphone once each time the app opens.</div></div><label class="switch"><input type="checkbox" id="cauto-listen" ${S.autoListen ? 'checked' : ''} aria-label="Start listening when I open Evolve"><i></i></label></div>
     <div class="card" id="vcheck"><h3>Voice check</h3><p class="faint" style="margin:2px 0 10px">Can’t hear replies, or it mishears you? Turn the volume up, tap this, then send a screenshot of the result.</p><button class="btn small primary" id="vcrun">Run voice check</button><div id="vcout" style="margin-top:10px"></div></div>
+    <div class="card" id="akcard"><h3>Your Claude key</h3><p class="faint" style="margin:2px 0 10px">Fast, smart answers from Claude using your own Anthropic API key. It stays on this phone: Evolve sends it, with each question, only to Anthropic through your own server, which never stores it. It isn’t included in exports. Anthropic charges your account for what you use.</p>
+      ${S.anthropicKey ? `<p style="margin:0 0 10px">Key saved: <strong>sk-ant-…${esc(S.anthropicKey.slice(-4))}</strong></p>` : ''}
+      <label class="field"><span>${S.anthropicKey ? 'Replace the key' : 'Paste your key (it starts with sk-ant-)'}</span><input class="input" id="akey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-ant-…"></label>
+      <div class="row"><button class="btn small primary" id="aksave">Save and test</button>${S.anthropicKey ? '<button class="btn small" id="akdel">Remove</button>' : ''}<span class="faint" id="akout"></span></div>
+      ${!S.gatewayToken && hostedWithApi() ? '<p class="faint" style="margin-top:10px">This phone isn’t connected to your server yet. Open your personal setup link once first.</p>' : ''}</div>
     <div class="card"><h3>AI connection</h3><p class="faint">Your AI keys live on your own server, never in this app. This device only keeps its private access password. Leave the address empty when using the app from your own server.</p>
       <label class="field"><span>Gateway URL (leave empty to use this app\'s own server)</span><input class="input" id="cgw" placeholder="${esc(hostedWithApi() ? location.origin + "/api" : "https://your-gateway")}" value="${esc(S.gatewayUrl)}"></label>
       <label class="field"><span>Access token</span><input class="input" id="ctok" type="password" value="${esc(S.gatewayToken)}" autocomplete="off"></label>
@@ -2362,6 +2367,19 @@ async function renderControl() {
       <div class="row">${!persisted && navigator.storage && navigator.storage.persist ? '<button class="btn small" id="cpers">Protect storage</button>' : ''}<button class="btn small" id="cexp">Export everything</button><label class="btn small" style="cursor:pointer">Import backup<input type="file" id="cimp" accept=".json" hidden></label><button class="btn small danger" id="cwipe">Delete all data</button></div>
       <p class="faint">Cloud backup and sync across devices: Phase 6 (encrypted, Supabase Free).</p></div>
     <p class="faint">JLn Evolve v${VERSION} · <a href="#status">What works</a> · <a href="#activity">Activity log</a></p>`;
+  $('#aksave').onclick = async () => {
+    const out = $('#akout'); const k = ($('#akey').value || '').trim();
+    if (!/^sk-ant-[A-Za-z0-9_\-]{20,300}$/.test(k)) { out.textContent = 'That doesn’t look like an Anthropic key. It starts with sk-ant-.'; return; }
+    if (!S.gatewayToken || !gatewayBase()) { out.textContent = 'Open your personal setup link once first, so this phone can reach your server.'; return; }
+    out.textContent = 'Testing…';
+    try {
+      const r = await fetch(gatewayBase() + '/keytest', { method: 'POST', headers: { 'x-app-token': S.gatewayToken, 'x-anthropic-key': k } }); const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) { out.textContent = j.error === 'ai_key_invalid' ? 'Anthropic refused this key. Copy it again from console.anthropic.com.' : j.error === 'ai_credits_needed' ? 'The key works, but your Anthropic account has no credit. Add credit at console.anthropic.com → Billing.' : j.error === 'unauthorised' ? 'This phone isn’t connected to your server. Open your setup link once.' : 'Couldn’t check the key right now (' + (j.error || r.status) + '). Try again.'; return; }
+      await setSetting('anthropicKey', k); await setSetting('localOnly', false); Cap.cloudBlocked = false; await log('owner', 'ai.key.saved', 'Anthropic key ending ' + k.slice(-4));
+      toast(`Claude is connected. Answered in ${(j.ms / 1000).toFixed(1)} s.`); renderControl();
+    } catch { out.textContent = 'No connection. Check your internet and try again.'; }
+  };
+  const akd = $('#akdel'); if (akd) akd.onclick = async () => { await setSetting('anthropicKey', ''); await log('owner', 'ai.key.removed', ''); toast('Key removed from this phone'); renderControl(); };
   $('#cauto-listen').onchange = async (e) => { await setSetting('autoListen', e.target.checked); toast(e.target.checked ? 'Evolve will start listening when you open it' : 'Evolve will wait for a tap'); };
   $('#vcrun').onclick = async () => {
     const out = $('#vcout'); out.innerHTML = '<p class="faint">Speaking a test sentence…</p>';
@@ -2399,7 +2417,7 @@ async function renderControl() {
   $$('[data-pro]').forEach((b) => b.onclick = async () => { await setSetting('proactivity', b.dataset.pro); renderControl(); });
   $('#cq1').onchange = (e) => setSetting('quietStart', e.target.value); $('#cq2').onchange = (e) => setSetting('quietEnd', e.target.value);
   const p = $('#cpers'); if (p) p.onclick = async () => { const ok = await navigator.storage.persist(); toast(ok ? 'Storage protected' : 'The browser declined; install the app to the home screen and try again'); renderControl(); };
-  $('#cexp').onclick = async () => { const out = {}; for (const s of STORES) if (s !== 'voice') out[s] = await Store.all(s); out.voice = (await Store.all('voice')).map(({ audio, url, ...v }) => v); out.settings = out.settings.filter((r) => !['gatewayToken', 'gmailToken', 'gAuthState'].includes(r.id)); await log('owner', 'data.exported', ''); exportJSON(out, 'jln-evolve-backup'); };
+  $('#cexp').onclick = async () => { const out = {}; for (const s of STORES) if (s !== 'voice') out[s] = await Store.all(s); out.voice = (await Store.all('voice')).map(({ audio, url, ...v }) => v); out.settings = out.settings.filter((r) => !['gatewayToken', 'gmailToken', 'gAuthState', 'anthropicKey'].includes(r.id)); await log('owner', 'data.exported', ''); exportJSON(out, 'jln-evolve-backup'); };
   $('#cimp').onchange = async (e) => { const f = e.target.files[0]; if (!f) return; try { const data = JSON.parse(await f.text()); let n = 0; for (const s of STORES) if (Array.isArray(data[s])) for (const row of data[s]) { if (row && row.id) { await Store.put(s, row); n++; } } await log('owner', 'data.imported', n + ' records'); toast(`Imported ${n} records`); await loadSettings(); renderControl(); } catch { toast('That file is not a JLn Evolve backup'); } };
   $('#cwipe').onclick = () => sheet(`<h2>Delete all data?</h2><p class="muted">This removes every task, note, conversation, memory, draft, recording and setting from this device. Export first if you want a copy. This cannot be undone.</p><div class="row"><button class="btn danger" id="wyes">Delete everything</button><button class="btn" data-close>Cancel</button></div>`, (el, close) => { $('#wyes', el).onclick = async () => { for (const s of STORES) await Store.clear(s); lastHash = null; Object.assign(S, DEFAULTS); await log('owner', 'data.wiped', ''); close(); location.hash = 'home'; route(); toast('All data deleted'); }; });
 }
